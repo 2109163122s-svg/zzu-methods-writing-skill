@@ -1,5 +1,5 @@
 name: weekly-skill
-version: 1.0.0
+version: 1.1.0
 challenge: product-arena-05-64faa4a2
 entry_skill: SKILL.md
 runtime:
@@ -28,7 +28,7 @@ files:
   - references/failure_modes.md
   - examples/case.example.json
   - examples/mini_case/config.yaml
-  - examples/mini_case/train.log
+  - examples/mini_case/train_log.txt
   - examples/mini_case/run_train.sh
   - examples/mini_case/data_readme.md
   - examples/mini_output/result.json
@@ -37,6 +37,7 @@ files:
 entrypoints:
   inspect: "python3 scripts/methods_tool.py inspect --input-dir /input --out /app/work/brief.json"
   extract: "python3 scripts/methods_tool.py extract --input-dir /input --out /app/work/params.json"
+  init: "python3 scripts/methods_tool.py init --case /input/case.json --params /app/work/params.json --out /app/work/draft.json"
   check: "python3 scripts/methods_tool.py check --draft /app/work/draft.json --case /input/case.json --input-dir /input --params /app/work/params.json --out /app/work/qa.json --strict"
   finalize: "python3 scripts/methods_tool.py finalize --case /input/case.json --draft /app/work/draft.json --params /app/work/params.json --input-dir /input --out /app/output/result.json"
   validate: "python3 scripts/methods_tool.py validate --case /input/case.json --result /app/output/result.json"

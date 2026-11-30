@@ -135,7 +135,7 @@
       "metric": "test accuracy",
       "statistic": "mean of 3 runs",
       "source": {
-        "file": "train.log",
+        "file": "train_log.txt",
         "locator": "line:4",
         "quote": "test_acc=0.8731"
       }
@@ -191,7 +191,7 @@
       "output": "test_acc 与延迟",
       "decision": "重复 3 次取均值",
       "source": {
-        "file": "train.log",
+        "file": "train_log.txt",
         "locator": "line:4",
         "quote": "test_acc=0.8731"
       }
@@ -216,7 +216,7 @@
     {
       "claim": "训练使用单卡 A100-80GB",
       "source": {
-        "file": "train.log",
+        "file": "train_log.txt",
         "locator": "line:1",
         "quote": "device=A100-80GB"
       }
@@ -224,7 +224,7 @@
     {
       "claim": "测试集指标用于最终评测",
       "source": {
-        "file": "train.log",
+        "file": "train_log.txt",
         "locator": "line:4",
         "quote": "eval test_acc=0.8731"
       }

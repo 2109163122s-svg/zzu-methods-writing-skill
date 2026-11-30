@@ -24,7 +24,7 @@ import re
 import sys
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SCHEMA_RESULT = "weekly-skill.methods-writing/1"
 SCHEMA_EXTRACT = "weekly-skill.methods-extract/1"
 SCHEMA_QA = "weekly-skill.methods-qa/1"
@@ -35,6 +35,10 @@ CODE_EXT = {".py", ".r", ".sh", ".bash", ".zsh", ".m", ".jl"}
 DOC_EXT = {".md", ".markdown", ".rst", ".csv", ".tsv"}
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".ipynb_checkpoints", ".venv", "venv"}
 MAX_READ = 2 * 1024 * 1024
+
+# 平台控制文件：case.json 是契约与预算，task.md 是题面，二者都不是实验材料。
+# 若混进抽取，会把 min_chars / max_tokens / model_requests 当成实验参数写进正文。
+CONTROL_FILES = {"case.json", "task.md"}
 
 PRIORITY = {"config": 0, "code": 1, "log": 2, "doc": 3, "other": 4}
 
@@ -622,12 +626,23 @@ def merge_entries(entries):
 
 def cmd_extract(args):
     root = Path(args.input_dir)
+    doc = extract_doc(root)
+    dump_json(args.out, doc)
+    print(json.dumps({"out": posix(args.out), "parameters": len(doc["parameters"]),
+                      "metrics": len(doc["metrics_observed"]),
+                      "conflicts": doc["summary"]["conflicts"],
+                      "warnings": len(doc["warnings"])}, ensure_ascii=False))
+    return 0
+
+
+def extract_doc(root: Path):
+    """扫描材料并抽参。case.json / task.md 只登记为 control，不参与抽取。"""
     files = list(walk_files(root))
     entries, warns, inventory = [], [], []
     for p, rel in files:
-        kind = classify(p)
+        kind = "control" if is_control(p, root) else classify(p)
         inventory.append({"path": rel, "kind": kind, "bytes": p.stat().st_size})
-        if kind in ("pdf", "other"):
+        if kind in ("pdf", "other", "control"):
             if kind == "pdf":
                 warns.append({"code": "pdf_not_parsed", "file": rel,
                               "detail": "PDF 未抽取文本，参数请人工核对后写入 parameters[].source"})
@@ -648,7 +663,9 @@ def cmd_extract(args):
     metrics = [m for m in merged if m["kind"] == "log" and _is_metric(m["name"])]
     params = [m for m in merged if not (m["kind"] == "log" and _is_metric(m["name"]))]
     conflicts = [m for m in params if m["conflict"]]
-    doc = {
+    by_kind = {k: sum(1 for m in params if m["kind"] == k) for k in ("config", "code", "log", "doc")}
+    by_kind["control"] = sum(1 for f in inventory if f["kind"] == "control")
+    return {
         "schema": SCHEMA_EXTRACT,
         "version": VERSION,
         "input_dir": posix(root),
@@ -663,15 +680,19 @@ def cmd_extract(args):
             "confirmed_by_log_or_code": sum(1 for m in params if m.get("confirmed_by")),
             "conflicts": len(conflicts),
             "static_drift": sum(1 for m in params if m.get("static_drift")),
-            "by_kind": {k: sum(1 for m in params if m["kind"] == k) for k in ("config", "code", "log", "doc")},
+            "by_kind": by_kind,
         },
         "warnings": warns,
     }
-    dump_json(args.out, doc)
-    print(json.dumps({"out": posix(args.out), "parameters": len(params),
-                      "metrics": len(metrics), "conflicts": len(conflicts),
-                      "warnings": len(warns)}, ensure_ascii=False))
-    return 0
+
+
+def is_control(p: Path, root: Path) -> bool:
+    if p.name.lower() not in CONTROL_FILES:
+        return False
+    try:
+        return p.parent.resolve() == Path(root).resolve()
+    except OSError:
+        return p.parent == root
 
 
 def walk_files(root: Path):
@@ -690,7 +711,7 @@ def cmd_inspect(args):
     root = Path(args.input_dir)
     inv, by_kind = [], {}
     for p, rel in walk_files(root):
-        kind = classify(p)
+        kind = "control" if is_control(p, root) else classify(p)
         size = p.stat().st_size
         inv.append({"path": rel, "kind": kind, "bytes": size})
         by_kind[kind] = by_kind.get(kind, 0) + 1
@@ -720,19 +741,27 @@ ALIASES = {
     "manuscript": "methods_and_experiments",
     "section_text": "methods_and_experiments",
     "methods": "methods_and_experiments",
+    "main_result": "methods_and_experiments",
+    "deliverable": "methods_and_experiments",
+    "section": "methods_and_experiments",
     "method_steps": "steps",
+    "step_list": "steps",
     "procedure": "steps",
     "protocol": "steps",
     "setup": "experimental_setup",
     "experimental_settings": "experimental_setup",
     "data": "datasets",
     "dataset": "datasets",
+    "data_sets": "datasets",
     "baseline": "baselines",
+    "baseline_comparison": "baselines",
     "controls": "baselines",
     "reproducibility_checklist": "reproducibility",
     "repro": "reproducibility",
+    "reproduction": "reproducibility",
     "constraints": "limitations",
     "known_limitations": "limitations",
+    "limitations_and_scope": "limitations",
     "params": "parameters",
     "parameter_table": "parameters",
     "open_questions": "unanswered_parts",
@@ -740,6 +769,10 @@ ALIASES = {
     "gaps": "unanswered_parts",
     "change_log": "changes",
     "diff": "changes",
+    "sources": "evidence",
+    "source_map": "evidence",
+    "provenance": "evidence",
+    "uncertainties": "uncertainty",
     "citations": "references",
     "refs": "references",
 }
@@ -778,23 +811,168 @@ def coerce_by_type(value, typ):
     return value if value is not None else DEFAULTS["string"]
 
 
+FIELD_WRAPPERS = ("fields", "properties", "outputs", "result_fields", "schema")
+SCHEMA_META = {"type", "$schema", "title", "description", "required", "additionalproperties"}
+WRAPPER_META = {"version", "name", "schema_version", "id"}
+DEFAULT_CONTRACT = {
+    "case_id": "string", "status": "string", "case_status": "string",
+    "overall": "string", "status_reason": "string",
+    "methods_and_experiments": "string", "steps": "array", "parameters": "array",
+    "datasets": "array", "baselines": "array", "experimental_setup": "object",
+    "reproducibility": "object", "limitations": "array", "evidence": "array",
+    "unanswered_parts": "array", "uncertainty": "array", "changes": "array",
+    "artifacts": "array", "verification": "object", "notes": "string",
+}
+
+
+def _spec_type(spec) -> str:
+    if isinstance(spec, str):
+        return spec
+    if not isinstance(spec, dict):
+        return "string"
+    t = spec.get("type") or spec.get("dtype")
+    if isinstance(t, str):
+        return t
+    if isinstance(t, list):  # JSON Schema 的 ["string", "null"] 之类
+        t = next((x for x in t if isinstance(x, str) and x != "null"), "string")
+        return t
+    if isinstance(spec.get("properties"), dict):
+        return "object"
+    if isinstance(spec.get("items"), dict):
+        return "array"
+    return "string"
+
+
+def _field_map_from(obj):
+    """把 dict / list 形态的契约归一成 {字段名: 类型}；不像字段表返回 None。"""
+    if isinstance(obj, dict):
+        items = [(k, v) for k, v in obj.items() if str(k).lower() not in SCHEMA_META]
+
+        def looks(v):
+            if isinstance(v, str):
+                return True
+            if isinstance(v, dict):
+                return any(x in v for x in ("type", "dtype", "description", "items", "properties")) or not v
+            return False
+
+        if items and all(looks(v) for _, v in items):
+            return {str(k): _spec_type(v) for k, v in items}
+        return None
+    if isinstance(obj, list):
+        out = {}
+        for it in obj:
+            if isinstance(it, str):
+                out[it] = "string"
+            elif isinstance(it, dict):
+                k = it.get("name") or it.get("key") or it.get("field") or it.get("id")
+                if isinstance(k, str) and k.strip():
+                    out[k.strip()] = _spec_type(it)
+        return out or None
+    return None
+
+
 def contract_fields(case) -> dict:
-    oc = case.get("output_contract") or {}
-    out = {}
-    for k, spec in oc.items():
-        if isinstance(spec, dict):
-            out[k] = spec.get("type") or "string"
-        elif isinstance(spec, str):
-            out[k] = spec
-        else:
-            out[k] = "string"
-    return out
+    """兼容 dict / list / 嵌套 fields·properties 三种契约写法；缺失时退回标准 20 键。"""
+    oc = case.get("output_contract")
+    if oc is None:
+        oc = case.get("outputContract")
+    if oc is None:
+        oc = case.get("contract")
+    if isinstance(oc, dict):
+        wrappers = [w for w in FIELD_WRAPPERS if w in oc]
+        if len(wrappers) == 1:
+            others = {str(k).lower() for k in oc if k != wrappers[0]}
+            inner = oc[wrappers[0]]
+            if others <= (SCHEMA_META | WRAPPER_META) and isinstance(inner, (dict, list)):
+                fields = _field_map_from(inner)
+                if fields:
+                    return fields
+    fields = _field_map_from(oc)
+    if fields:
+        return fields
+    return dict(DEFAULT_CONTRACT)
 
 
 def base_skeleton(case) -> dict:
     res = {}
     for k, typ in contract_fields(case).items():
         res[k] = coerce_by_type(None, typ)
+    return res
+
+
+def params_to_draft_params(params_doc, limit=60):
+    """把 extract 的 parameters[] 机械转换成草稿的 parameters[]（保留第一条来源）。"""
+    out = []
+    for m in (params_doc or {}).get("parameters") or []:
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("name") or "").strip()
+        if not name:
+            continue
+        srcs = [s for s in (m.get("sources") or []) if isinstance(s, dict) and s.get("file")]
+        s = srcs[0] if srcs else {}
+        out.append({
+            "name": name,
+            "value": m.get("value"),
+            "unit": m.get("unit") or "",
+            "target": m.get("target") or "",
+            "source": {"file": s.get("file", ""), "locator": s.get("locator", ""),
+                       "quote": s.get("quote", "")},
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def params_to_uncertainty(params_doc):
+    out = []
+    for m in (params_doc or {}).get("parameters") or []:
+        if not isinstance(m, dict):
+            continue
+        if m.get("conflict"):
+            out.append({"item": m.get("name"), "detail": "材料间取值不一致：%s" % (m.get("candidates"),),
+                        "handling": "以主配置为准，正文注明全部候选值"})
+        if m.get("static_drift"):
+            out.append({"item": m.get("name"), "detail": "配置声明 %s，日志/代码实测 %s" %
+                        (m.get("value"), m.get("static_drift")),
+                        "handling": "正文按声明值撰写并注明实测值"})
+    return out
+
+
+def salvage_draft(params_doc, case):
+    """没有 draft.json 时的兜底：只落可定位的参数表与缺口清单，不编正文。"""
+    prose = (
+        "## 方法与实验（未完成稿）\n\n"
+        "本节由 `finalize` 兜底路径生成：未收到 `draft.json`，因此只把材料中可定位的参数整理成表，"
+        "正文尚未撰写。以下各项均需作者确认后才能作为事实引用：\n\n"
+        "- 实验步骤与判断条件：[待确认]\n"
+        "- 数据集版本与划分：[待确认]\n"
+        "- 对照对象、版本与预算：[待确认]\n"
+        "- 硬件/软件环境与重复次数：[待确认]\n"
+        "- 复现命令与随机种子：[待确认]\n"
+        "- 限制条件与具体失效场景：[待确认]\n"
+    )
+    gaps = [
+        {"item": "steps", "why": "无 draft.json，无法从材料自动推断有序步骤"},
+        {"item": "datasets", "why": "无 draft.json，数据集版本与划分未确认"},
+        {"item": "baselines", "why": "无 draft.json，对照对象与预算未确认"},
+        {"item": "experimental_setup", "why": "无 draft.json，环境与重复次数未确认"},
+        {"item": "reproducibility", "why": "无 draft.json，复现命令与种子未确认"},
+        {"item": "limitations", "why": "无 draft.json，限制条件未撰写"},
+    ]
+    res = base_skeleton(case)
+    res.update({
+        "case_id": case.get("case_id") or case.get("id") or "",
+        "status": "partial", "case_status": "incomplete", "overall": "n/a",
+        "status_reason": "未收到 draft.json：已落参数表与缺口清单，正文待补。",
+        "methods_and_experiments": prose,
+        "steps": [], "parameters": params_to_draft_params(params_doc),
+        "datasets": [], "baselines": [], "experimental_setup": {}, "reproducibility": {},
+        "limitations": [], "evidence": [], "unanswered_parts": gaps,
+        "uncertainty": params_to_uncertainty(params_doc), "changes": [],
+        "artifacts": [], "verification": {"checks": [], "summary": "salvage"},
+        "notes": "finalize 兜底：无 draft.json，仅落参数表与缺口清单，不得当作完稿。",
+    })
     return res
 
 
@@ -813,8 +991,15 @@ def cmd_init(args):
         "evidence": [], "unanswered_parts": [], "uncertainty": [], "changes": [],
         "artifacts": [], "verification": {"checks": [], "summary": "pending"},
     })
+    if args.params and Path(args.params).is_file():
+        pd = load_json(args.params)
+        res["parameters"] = params_to_draft_params(pd)
+        res["uncertainty"] = params_to_uncertainty(pd)
+        res["status_reason"] = ("骨架已落盘，并从 params.json 预填 %d 条参数；"
+                                "正文与其余五要素待写。" % len(res["parameters"]))
     dump_json(args.out, res)
-    print(json.dumps({"out": posix(args.out), "contract_keys": len(contract_fields(case))}, ensure_ascii=False))
+    print(json.dumps({"out": posix(args.out), "contract_keys": len(contract_fields(case)),
+                      "parameters": len(res["parameters"])}, ensure_ascii=False))
     return 0
 
 
@@ -1310,12 +1495,35 @@ def cmd_finalize(args):
         print(json.dumps({"out": posix(out_path), "status": "refused"}, ensure_ascii=False))
         return 0
 
-    if not args.draft:
-        print("finalize 需要 --draft（或改用 --status refused）", file=sys.stderr)
-        return 2
-    draft = load_json(args.draft)
-    params_doc = load_json(args.params) if args.params else None
+    params_doc = None
+    if args.params and Path(args.params).is_file():
+        try:
+            params_doc = load_json(args.params)
+        except Exception:  # noqa: BLE001
+            params_doc = None
     input_dir = Path(args.input_dir) if args.input_dir else None
+
+    salvage_notes = ""
+    draft = None
+    if args.draft and Path(args.draft).is_file():
+        try:
+            draft = load_json(args.draft)
+        except Exception as exc:  # noqa: BLE001
+            salvage_notes = "draft.json 解析失败（%s），已走兜底路径。" % str(exc)[:80]
+    elif args.draft:
+        salvage_notes = "draft.json 不存在（%s），已走兜底路径。" % args.draft
+    else:
+        salvage_notes = "未提供 draft.json，已走兜底路径。"
+
+    if draft is None:
+        # 兜底：没有可用草稿也必须写出 result.json（含参数表与缺口），不让上层拿到空结果
+        if params_doc is None and input_dir and input_dir.is_dir():
+            try:
+                params_doc = extract_doc(input_dir)
+            except Exception:  # noqa: BLE001
+                params_doc = None
+        draft = salvage_draft(params_doc, case)
+        draft["notes"] = (salvage_notes + " " + draft.get("notes", "")).strip()
 
     # 写入可编辑产物（先落盘，再做产物存在性检查）
     md_path = out_dir / "methods_and_experiments.md"
@@ -1342,7 +1550,11 @@ def cmd_finalize(args):
     for name, p, fmt in (("methods_and_experiments.md", md_path, "markdown"),
                          ("parameter_table.csv", csv_path, "csv")):
         if p.is_file():
-            artifacts.append({"name": name, "path": posix(p.name), "format": fmt,
+            try:
+                rel = posix(Path(os.path.relpath(p, out_path.parent)))
+            except ValueError:
+                rel = posix(p)
+            artifacts.append({"name": name, "path": rel, "format": fmt,
                               "bytes": p.stat().st_size})
 
     merged = dict(draft)
@@ -1387,13 +1599,23 @@ def cmd_finalize(args):
         "notes": merged.get("notes") or "",
     })
 
-    # 其余契约键：按类型兜底（不回填 null）；真填不出的登记为缺口
+    # 其余契约键：先按别名回填，再按类型兜底（不回填 null）；真填不出的登记为缺口
     known = {"case_id", "status", "case_status", "overall", "status_reason",
              "methods_and_experiments", "steps", "parameters", "datasets", "baselines",
              "experimental_setup", "reproducibility", "limitations", "evidence",
              "unanswered_parts", "uncertainty", "changes", "artifacts", "verification", "notes"}
+
+    def _has_value(v):
+        if v is None:
+            return False
+        if isinstance(v, str):
+            return bool(v.strip())
+        if isinstance(v, (list, dict)):
+            return bool(v)
+        return True
+
     for k, typ in contract_fields(case).items():
-        if k in res and res[k] not in (None,):
+        if k in res and _has_value(res[k]):
             continue
         alias = ALIASES.get(k.lower())
         if alias and merged.get(alias) not in (None, ""):
@@ -1417,6 +1639,8 @@ def cmd_finalize(args):
                  sum(1 for p in (merged.get("parameters") or []) if isinstance(p, dict) and (p.get("source") or {}).get("file")),
                  len(merged.get("datasets") or []), len(merged.get("baselines") or []),
                  len(merged.get("limitations") or []), passed, total, len(errs), len(warns), len(gaps)))
+    if salvage_notes:
+        reason = salvage_notes + " " + reason
     res.update({"status": status, "overall": overall, "case_status": case_status, "status_reason": reason})
 
     dump_json(out_path, res)
@@ -1489,6 +1713,7 @@ def build_parser():
     p = sub.add_parser("init", help="按契约生成骨架")
     p.add_argument("--case", required=True)
     p.add_argument("--out", required=True)
+    p.add_argument("--params", default=None, help="可选：extract 的输出；给出时机械预填 parameters[]")
     p.set_defaults(func=cmd_init)
 
     p = sub.add_parser("check", help="确定性校验")

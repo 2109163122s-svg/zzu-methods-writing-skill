@@ -65,6 +65,7 @@ mkdir -p /app/work /app/output
 python3 "$SKILL_DIR/scripts/methods_tool.py" inspect --input-dir /input --out /app/work/brief.json
 ```
 看 `by_kind`：有 config/log/code 就能自动抽参；只有 pdf/other 时直接进入"缺口登记"路线，不要凭空写参数。
+`case.json` 与 `task.md` 是平台控制文件，脚本登记为 `control`，不参与抽参（否则会把 `max_tokens`、`min_chars` 这类预算字段写进实验参数）。
 
 ### Step 2　抽取参数与来源
 ```bash
@@ -75,8 +76,12 @@ python3 "$SKILL_DIR/scripts/methods_tool.py" extract --input-dir /input --out /a
 - `conflict=true` = 两份配置对同一键给出不同值：以配置文件为准，把冲突写进 `uncertainty[]`，不要择一沉默。
 - `static_drift` 非空 = 声明值与实测值不一致，必须写进 `uncertainty[]` 并在正文说明。
 
-### Step 3　写草稿 `draft.json`
-把 `params.json` 里的条目直接搬进 `parameters[]`（保留 `source`），补齐 `unit`/`target`；按六要素写正文与结构化字段。字段清单见 `references/element_checklist.md`。
+### Step 3　生成草稿 `draft.json`
+```bash
+python3 "$SKILL_DIR/scripts/methods_tool.py" init --case /input/case.json \
+  --params /app/work/params.json --out /app/work/draft.json
+```
+`init` 会把 `params.json` 的条目**机械搬进 `parameters[]` 并保留 `source`**（冲突/漂移自动写进 `uncertainty[]`），省掉手工转录。随后在 draft 里补：正文 `methods_and_experiments`、`steps`、`datasets`、`baselines`、`experimental_setup`、`reproducibility`、`limitations`、`evidence` 与缺口 `unanswered_parts`。字段清单见 `references/element_checklist.md`。
 
 ### Step 4　确定性校验（必须跑）
 ```bash
@@ -102,6 +107,8 @@ python3 "$SKILL_DIR/scripts/methods_tool.py" validate --case /input/case.json \
 
 **`--qa` 是可选的：不传时 finalize 会自己对草稿重跑一遍检查，不会默认放行**（`verification.qa_source="internal"` 即表示内部重跑）。传了外部 qa 报告则以报告为准。
 
+**没有草稿也不空手退出**：`--draft` 缺失或路径不可读时，`finalize` 会现场重抽参数，落一份 `partial` 结果（参数表 + `[待确认]` 缺口清单 + 可编辑稿件），`status_reason` 写明走了兜底；绝不因缺一个中间文件而让平台拿到 0 字节。
+
 ## 五、输出契约
 
 `result.json` 固定字段：
@@ -122,7 +129,7 @@ python3 "$SKILL_DIR/scripts/methods_tool.py" validate --case /input/case.json \
 | `verification.checks[]` | 13 维 `pass`/`warn`/`fail`（另有 `skipped`、`n/a`） |
 | `artifacts[]` | 三件套的真实路径 |
 
-契约里出现未预设的键时，按声明类型兜底（`string→""`、`array→[]`、`object→{}`、`number→0.0`），**不留 `null`**；`unanswered_parts` 会记录哪些键没有内容可填。
+契约里出现未预设的键时，按声明类型兜底（`string→""`、`array→[]`、`object→{}`、`number→0.0`），**不留 `null`**；`unanswered_parts` 会记录哪些键没有内容可填。`output_contract` 兼容 dict、字段数组、`fields`/`properties` 嵌套三种写法；整份契约缺失时按标准 20 键输出，保证下游仍能读到结构。
 
 ### 状态语义
 
@@ -152,6 +159,7 @@ python3 "$SKILL_DIR/scripts/methods_tool.py" validate --case /input/case.json \
 | 两份配置互相冲突 | 不择一沉默：取主配置，冲突双方写进 `uncertainty[]` |
 | 数据集没有版本号 | 正文写 `[待确认]`，登记 `unanswered_parts`，不得自拟版本 |
 | 时间/预算不足 | 先 `init` 落骨架 → 写部分章节 → `finalize`（会先落一版 `partial` 结果），再增量补 |
+| 没有 `draft.json` 或文件损坏 | 直接 `finalize`：会重抽参数并落 `partial`（带 `[待确认]` 缺口），`status_reason` 标注兜底 |
 | 脚本报 `param_source_unresolved` | 定位符写错或文件不在输入里；改成实际路径与行号，不要删掉 source 了事 |
 
 更多案例见 `references/failure_modes.md`。
@@ -159,6 +167,6 @@ python3 "$SKILL_DIR/scripts/methods_tool.py" validate --case /input/case.json \
 ## 八、自查（交付前 30 秒）
 
 ```bash
-python3 "$SKILL_DIR/scripts/selftest.py"     # 11 组回归，含 13 个对抗样例
+python3 "$SKILL_DIR/scripts/selftest.py"     # 16 组回归，含 13 个对抗样例
 ```
 若只想验证本次产物：`validate` 返回 `valid:true`，且 `result.json` 的 `verification.checks` 无 `fail`。

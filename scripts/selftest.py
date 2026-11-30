@@ -330,6 +330,17 @@ def t_finalize(tmp):
     rc2, _, _ = run_cli(["validate", "--case", tmp / "in" / "_case.json", "--result", out_dir / "result.json"])
     assert rc2 == 0, f"validate rc={rc2}"
 
+    # --out-dir 与 result 不在同一目录时，artifacts 的相对路径仍须可解析
+    split = tmp / "out_split" / "result.json"
+    rc3, _, _ = run_cli(["finalize", "--case", tmp / "in" / "_case.json", "--draft", draft,
+                         "--input-dir", tmp / "in", "--out", split, "--out-dir", tmp / "assets"])
+    assert rc3 == 0, f"rc={rc3}"
+    r2 = M.load_json(split)
+    for a in r2["artifacts"]:
+        assert (split.parent / a["path"]).is_file(), f"产物路径不可解析：{a}"
+    rc4, _, _ = run_cli(["validate", "--case", tmp / "in" / "_case.json", "--result", split])
+    assert rc4 == 0, f"分离目录时 validate rc={rc4}"
+
 
 def t_contract_coerce(tmp):
     casef = tmp / "unknown.json"
@@ -381,6 +392,113 @@ def t_robust(tmp):
     assert "warnings" in d
 
 
+def t_control_skipped(tmp):
+    """case.json / task.md 是平台控制文件，不得被当成实验材料抽出参数。"""
+    in3 = tmp / "in3"
+    in3.mkdir()
+    build_fixture(in3)
+    M.dump_json(in3 / "case.json", {
+        "case_id": "case-x", "task": "Write the Methods section.",
+        "output_contract": {"methods_and_experiments": {"type": "string", "min_chars": 400}},
+        "budget": {"model_requests": 64, "seconds": 900, "max_tokens": 16384},
+    })
+    (in3 / "task.md").write_text("# 题面\n\n总分 100 分，预算 900 秒。\n", encoding="utf-8")
+    out = tmp / "p3.json"
+    rc, _, _ = run_cli(["extract", "--input-dir", in3, "--out", out])
+    assert rc == 0, f"rc={rc}"
+    d = M.load_json(out)
+    names = {p["name"] for p in d["parameters"]}
+    poison = {"max_tokens", "model_requests", "seconds", "min_chars", "task", "case_id"}
+    assert not (poison & names), f"控制文件污染参数表：{sorted(poison & names)}"
+    assert d["summary"]["by_kind"].get("control") == 2, d["summary"]
+    kinds = {f["path"]: f["kind"] for f in d["files"]}
+    assert kinds["case.json"] == "control" and kinds["task.md"] == "control", kinds
+
+
+def t_contract_shapes(tmp):
+    """契约支持 list、嵌套 fields 与缺失三种写法，均不得崩溃。"""
+    list_case = tmp / "list_case.json"
+    M.dump_json(list_case, {"case_id": "c1", "output_contract": [
+        {"name": "methods_and_experiments", "type": "string"},
+        {"name": "steps", "type": "array"},
+        {"name": "status", "type": "string"}]})
+    out = tmp / "l.json"
+    rc, _, err = run_cli(["init", "--case", list_case, "--out", out])
+    assert rc == 0, (rc, err)
+    r = M.load_json(out)
+    assert r["steps"] == [] and r["methods_and_experiments"] == "", r
+
+    nested = tmp / "nested.json"
+    M.dump_json(nested, {"case_id": "c2", "output_contract": {
+        "version": "1.0",
+        "fields": {"manuscript": {"type": "string"}, "source_map": {"type": "array"},
+                   "status": {"type": "string"}}}})
+    out2 = tmp / "n.json"
+    rc, _, err = run_cli(["init", "--case", nested, "--out", out2])
+    assert rc == 0, (rc, err)
+    r2 = M.load_json(out2)
+    assert "manuscript" in r2 and "source_map" in r2 and "fields" not in r2, r2
+
+    none_case = tmp / "none.json"
+    M.dump_json(none_case, {"case_id": "c3"})
+    out3 = tmp / "n3.json"
+    rc, _, _ = run_cli(["init", "--case", none_case, "--out", out3])
+    r3 = M.load_json(out3)
+    assert rc == 0 and "methods_and_experiments" in r3 and "unanswered_parts" in r3, sorted(r3)
+
+
+def t_init_prefill(tmp):
+    """init --params 必须机械预填参数并保留来源，减少模型转录错误。"""
+    params = tmp / "p4.json"
+    run_cli(["extract", "--input-dir", tmp / "in", "--out", params])
+    out = tmp / "draft_pre.json"
+    rc, _, _ = run_cli(["init", "--case", tmp / "in" / "_case.json", "--params", params, "--out", out])
+    assert rc == 0, f"rc={rc}"
+    d = M.load_json(out)
+    assert len(d["parameters"]) >= 5, len(d["parameters"])
+    p = d["parameters"][0]
+    assert p["source"]["file"] and p["source"]["locator"], p
+    assert "预填" in d["status_reason"], d["status_reason"]
+
+
+def t_salvage(tmp):
+    """没有 draft（缺失或路径不存在）时，finalize 仍须写出可校验的部分结果。"""
+    params = tmp / "p5.json"
+    run_cli(["extract", "--input-dir", tmp / "in", "--out", params])
+    for tag, extra in (("absent", []), ("missing_path", ["--draft", tmp / "nope.json"])):
+        out = tmp / f"salvage_{tag}" / "result.json"
+        rc, _, err = run_cli(["finalize", "--case", tmp / "in" / "_case.json",
+                              "--params", params, "--input-dir", tmp / "in", "--out", out] + extra)
+        assert rc == 0, (tag, rc, err)
+        r = M.load_json(out)
+        assert r["status"] == "partial" and r["overall"] == "fail", (tag, r["status"], r["overall"])
+        assert len(r["parameters"]) >= 5 and r["parameters"][0]["source"]["file"], r["parameters"][:1]
+        assert "draft.json" in r["status_reason"], r["status_reason"]
+        assert len(r["unanswered_parts"]) >= 6, r["unanswered_parts"]
+        assert (out.parent / "methods_and_experiments.md").is_file(), "兜底也必须写可编辑稿件"
+        rc2, _, _ = run_cli(["validate", "--case", tmp / "in" / "_case.json", "--result", out])
+        assert rc2 == 0, f"{tag} 兜底结果不满足契约"
+
+
+def t_alias_contract(tmp):
+    """契约用别名键（manuscript/params）时，必须回填而不是留空。"""
+    casef = tmp / "alias_case.json"
+    M.dump_json(casef, {"case_id": "c", "output_contract": {
+        "manuscript": {"type": "string"}, "params": {"type": "array"}, "status": {"type": "string"}}})
+    d = good_draft()
+    draft = tmp / "alias_draft.json"
+    M.dump_json(draft, d)
+    out = tmp / "alias_out" / "result.json"
+    rc, _, _ = run_cli(["finalize", "--case", casef, "--draft", draft,
+                        "--input-dir", tmp / "in", "--out", out])
+    assert rc == 0, f"rc={rc}"
+    r = M.load_json(out)
+    assert r["manuscript"] == d["methods_and_experiments"], f"manuscript 被留空（{len(r['manuscript'])} 字符）"
+    assert len(r["params"]) == len(d["parameters"]), (len(r["params"]), len(d["parameters"]))
+    rc2, _, _ = run_cli(["validate", "--case", casef, "--result", out])
+    assert rc2 == 0, "别名契约结果应能通过 validate"
+
+
 # ---------------------------------------------------------------- 主流程
 
 def main():
@@ -400,6 +518,11 @@ def main():
         case("09 refused 分支", lambda: t_refused(tmp))
         case("10 示例与实跑键集合一致", lambda: t_example_drift(tmp))
         case("11 空目录/畸形输入不崩", lambda: t_robust(tmp))
+        case("12 控制文件不污染参数表", lambda: t_control_skipped(tmp))
+        case("13 契约三种写法均可解析", lambda: t_contract_shapes(tmp))
+        case("14 init 预填参数并保留来源", lambda: t_init_prefill(tmp))
+        case("15 无 draft 兜底仍出结果", lambda: t_salvage(tmp))
+        case("16 别名契约回填不丢内容", lambda: t_alias_contract(tmp))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
