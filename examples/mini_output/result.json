@@ -1,0 +1,337 @@
+{
+  "_example_notice": "EXAMPLE ONLY - 合成小案例（DemoSet/ResNet-50 假数据）的示意输出，不是任何正式案例的答案，也不代表基准成绩。",
+  "methods_and_experiments": "## 3 方法\n\n### 3.1 数据与划分\n实验使用 DemoSet v1.2，共 12000 个样本，10 个类别，输入统一缩放至 224x224。按 0.8/0.1/0.1 的比例划分，得到训练集 9600、验证集 1200、测试集 1200，划分前固定随机种子 42。\n\n### 3.2 训练设置\n主干为 ResNet-50（ImageNet 预训练），dropout 设为 0.1。优化器为 AdamW，学习率 3.0e-4，权重衰减 0.05，批大小 64，训练 30 轮，前 3 轮线性预热。全部实验在单张 A100-80GB 上完成，软件环境为 PyTorch 2.1.0。\n\n### 3.3 操作步骤\n1. 读取 config.yaml，校验 batch_size 与 seed 与日志一致；\n2. 按 split 划分数据，固定 seed 后打乱训练集；\n3. 执行 run_train.sh，每轮记录 loss 与学习率；\n4. 训练结束后在测试集上评测，输出 test_acc 与单样本延迟。\n\n### 3.4 对照与评价\n与基线 ResNet-50（无预训练，v1.0）在同一数据划分与同一预算下对比，评价指标为测试集准确率，报告 3 次重复的均值。\n\n### 3.5 复现与限制\n复现代码版本为 git 7c1f9ab，环境 python 3.10 + torch 2.1.0，命令为 bash run_train.sh。限制：当输入分辨率偏离 224 时，位置编码失配会导致准确率下降约 4 个百分点，本方法不适用于任意尺度输入；当训练样本少于 1000 时，BatchNorm 统计量不稳定，结果不可靠。\n",
+  "parameters": [
+    {
+      "name": "batch_size",
+      "value": "64",
+      "unit": "1",
+      "target": "train",
+      "source": {
+        "file": "config.yaml",
+        "locator": "key:train.batch_size",
+        "quote": "batch_size: 64"
+      }
+    },
+    {
+      "name": "lr",
+      "value": "3.0e-4",
+      "unit": "1",
+      "target": "train",
+      "source": {
+        "file": "config.yaml",
+        "locator": "key:train.lr",
+        "quote": "lr: 3.0e-4"
+      }
+    },
+    {
+      "name": "weight_decay",
+      "value": "0.05",
+      "unit": "1",
+      "target": "train",
+      "source": {
+        "file": "config.yaml",
+        "locator": "key:train.weight_decay",
+        "quote": "weight_decay: 0.05"
+      }
+    },
+    {
+      "name": "epochs",
+      "value": "30",
+      "unit": "epoch",
+      "target": "train",
+      "source": {
+        "file": "config.yaml",
+        "locator": "key:train.epochs",
+        "quote": "epochs: 30"
+      }
+    },
+    {
+      "name": "warmup_epochs",
+      "value": "3",
+      "unit": "epoch",
+      "target": "train",
+      "source": {
+        "file": "config.yaml",
+        "locator": "key:train.warmup_epochs",
+        "quote": "warmup_epochs: 3"
+      }
+    },
+    {
+      "name": "dropout",
+      "value": "0.1",
+      "unit": "1",
+      "target": "model",
+      "source": {
+        "file": "config.yaml",
+        "locator": "key:model.dropout",
+        "quote": "dropout: 0.1"
+      }
+    },
+    {
+      "name": "seed",
+      "value": "42",
+      "unit": "1",
+      "target": "train",
+      "source": {
+        "file": "config.yaml",
+        "locator": "key:train.seed",
+        "quote": "seed: 42"
+      }
+    },
+    {
+      "name": "image_size",
+      "value": "224",
+      "unit": "px",
+      "target": "data",
+      "source": {
+        "file": "data_readme.md",
+        "locator": "quote:224",
+        "quote": "224"
+      }
+    },
+    {
+      "name": "num_classes",
+      "value": "10",
+      "unit": "class",
+      "target": "data",
+      "source": {
+        "file": "data_readme.md",
+        "locator": "quote:10",
+        "quote": "10"
+      }
+    }
+  ],
+  "datasets": [
+    {
+      "name": "DemoSet",
+      "version": "v1.2",
+      "size": 12000,
+      "split": {
+        "train": 9600,
+        "val": 1200,
+        "test": 1200
+      },
+      "split_ratio": {
+        "train": 0.8,
+        "val": 0.1,
+        "test": 0.1
+      },
+      "preprocessing": "Resize 224x224, 归一化",
+      "purpose": "训练/选模/评测",
+      "seed": 42,
+      "source": {
+        "file": "config.yaml",
+        "locator": "key:data.version",
+        "quote": "version: v1.2"
+      }
+    }
+  ],
+  "baselines": [
+    {
+      "name": "ResNet-50 (scratch)",
+      "version": "v1.0",
+      "same_budget": true,
+      "metric": "test accuracy",
+      "statistic": "mean of 3 runs",
+      "source": {
+        "file": "train.log",
+        "locator": "line:4",
+        "quote": "test_acc=0.8731"
+      }
+    }
+  ],
+  "limitations": [
+    "当输入分辨率偏离 224 时，位置编码失配导致准确率下降约 4 个百分点，不适用于任意尺度输入。",
+    "当训练样本少于 1000 时，BatchNorm 统计量不稳定，结果不可重复。"
+  ],
+  "unanswered_parts": [],
+  "case_id": "mini-demo",
+  "steps": [
+    {
+      "id": "S1",
+      "action": "读取 config.yaml，核对 batch_size 与 seed",
+      "input": "config.yaml",
+      "output": "已校验配置",
+      "decision": "不一致则停止",
+      "source": {
+        "file": "config.yaml",
+        "locator": "key:train.batch_size",
+        "quote": "batch_size: 64"
+      }
+    },
+    {
+      "id": "S2",
+      "action": "按比例划分数据并固定随机种子",
+      "input": "DemoSet v1.2",
+      "output": "train/val/test 索引",
+      "decision": "划分之和须等于总数",
+      "source": {
+        "file": "config.yaml",
+        "locator": "key:data.splits.train",
+        "quote": "train: 0.8"
+      }
+    },
+    {
+      "id": "S3",
+      "action": "执行训练脚本，逐轮记录 loss 与学习率",
+      "input": "run_train.sh",
+      "output": "checkpoint 与日志",
+      "decision": "NaN 则中止",
+      "source": {
+        "file": "run_train.sh",
+        "locator": "line:3",
+        "quote": "python3 train.py"
+      }
+    },
+    {
+      "id": "S4",
+      "action": "在测试集评测并记录延迟",
+      "input": "checkpoint",
+      "output": "test_acc 与延迟",
+      "decision": "重复 3 次取均值",
+      "source": {
+        "file": "train.log",
+        "locator": "line:4",
+        "quote": "test_acc=0.8731"
+      }
+    }
+  ],
+  "experimental_setup": {
+    "hardware": "1x A100-80GB",
+    "software": "Python 3.10, PyTorch 2.1.0",
+    "train_val_test_separated": true,
+    "repeats": 3
+  },
+  "reproducibility": {
+    "code_version": "git 7c1f9ab",
+    "environment": "python 3.10, torch 2.1.0, CUDA 12.1",
+    "command": "bash run_train.sh",
+    "data_access": "DemoSet v1.2 由作者提供",
+    "seeds": [
+      42
+    ]
+  },
+  "evidence": [
+    {
+      "claim": "训练使用单卡 A100-80GB",
+      "source": {
+        "file": "train.log",
+        "locator": "line:1",
+        "quote": "device=A100-80GB"
+      }
+    },
+    {
+      "claim": "测试集指标用于最终评测",
+      "source": {
+        "file": "train.log",
+        "locator": "line:4",
+        "quote": "eval test_acc=0.8731"
+      }
+    }
+  ],
+  "uncertainty": [
+    "基线 v1.0 的训练轮数材料未给出"
+  ],
+  "changes": [
+    {
+      "item": "batch_size",
+      "change": "配置与日志一致，未改写"
+    }
+  ],
+  "artifacts": [
+    {
+      "name": "result.json",
+      "path": "result.json",
+      "format": "json"
+    },
+    {
+      "name": "methods_and_experiments.md",
+      "path": "methods_and_experiments.md",
+      "format": "markdown",
+      "bytes": 1375
+    },
+    {
+      "name": "parameter_table.csv",
+      "path": "parameter_table.csv",
+      "format": "csv",
+      "bytes": 623
+    }
+  ],
+  "verification": {
+    "checks": [
+      {
+        "name": "elements_and_coverage",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "numbers_traceable",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "prose_table_aligned",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "sources_grounded",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "datasets_consistent",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "baselines_comparable",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "reproducibility_complete",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "limitations_specific",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "placeholders_absent",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "gaps_tracked",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "payload_normalized",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "artifacts_attached",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "name": "sources_conflict_free",
+        "status": "pass",
+        "detail": ""
+      }
+    ],
+    "summary": "13/13 维通过，0 error，0 warning（校验来源：internal）",
+    "qa_source": "internal"
+  },
+  "notes": "",
+  "status": "success",
+  "overall": "pass",
+  "case_status": "complete",
+  "status_reason": "章节已装配：9 个参数（9 个带来源定位）、1 个数据集、1 条对照、2 条限制；校验 13/13 维通过，error=0 warning=0，缺口 0 条。"
+}

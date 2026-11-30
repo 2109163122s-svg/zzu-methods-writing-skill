@@ -1,0 +1,4 @@
+2026-11-20 09:00:01 INFO start run_id=demo-01 seed=42 device=A100-80GB
+2026-11-20 09:00:02 INFO epoch=1 step=150 loss=0.842 lr=3.0e-4 batch_size=64
+2026-11-20 09:12:44 INFO epoch=30 step=4500 loss=0.214 lr=1.0e-5 batch_size=64
+2026-11-20 09:12:50 INFO eval test_acc=0.8731 latency_ms=12.4
