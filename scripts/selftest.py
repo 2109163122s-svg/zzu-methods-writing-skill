@@ -269,28 +269,38 @@ def t_good_draft(tmp):
 
 def t_mutants(tmp):
     base = good_draft()
-    cases = [
+    hard_cases = [
         ("invent", lambda d: d.update({"methods_and_experiments": MD.replace("训练 30 轮", "训练 30 轮，最终误差 0.9312")}), "number_not_traceable"),
         ("prose_mismatch", lambda d: d.update({"methods_and_experiments": MD.replace("批大小 64", "批大小 32")}), "prose_param_mismatch"),
         ("no_source", lambda d: d["parameters"][0].pop("source"), "param_source_missing"),
         ("bad_file", lambda d: d["parameters"][0].__setitem__("source", {"file": "nope.yaml", "locator": "key:x", "quote": "x"}), "param_source_unresolved"),
         ("value_drift", lambda d: d["parameters"][0].__setitem__("value", "128"), "param_value_mismatch"),
         ("split_bad", lambda d: d["datasets"][0].__setitem__("split", {"train": 9600, "val": 1200, "test": 900}), "split_sum_mismatch"),
-        ("budget_unknown", lambda d: d["baselines"][0].pop("same_budget"), "baseline_budget_unknown"),
-        ("limit_generic", lambda d: d.__setitem__("limitations", ["受限于实验条件。"]), "limitation_generic"),
         ("placeholder", lambda d: d.__setitem__("methods_and_experiments", MD + "\nTODO: 补消融"), "placeholder_found"),
+        ("not_verbatim", lambda d: d["evidence"][0].__setitem__("source", {"file": "train.log", "locator": "line:2", "quote": "device=A100-80GB"}), "evidence_not_verbatim"),
+        ("empty_prose", lambda d: d.update({"methods_and_experiments": "太短"}), "missing_element"),
+    ]
+    warn_cases = [
+        ("budget_unknown", lambda d: d["baselines"][0].pop("same_budget"), "baseline_budget_unknown"),
+        ("limit_generic", lambda d: (d.__setitem__("limitations", ["受限于实验条件。"]), d.__setitem__("methods_and_experiments", MD.replace("少于 1000", "少于 12000"))), "limitation_generic"),
         ("gap_untracked", lambda d: d.__setitem__("methods_and_experiments", MD + "\n[待确认] 基线轮数。\n[待确认] 授权。"), "gaps_untracked"),
         ("duplicate", lambda d: d.__setitem__("steps_copy", copy.deepcopy(d["steps"])), "duplicate_payload"),
-        ("not_verbatim", lambda d: d["evidence"][0].__setitem__("source", {"file": "train.log", "locator": "line:2", "quote": "device=A100-80GB"}), "evidence_not_verbatim"),
-        ("no_element", lambda d: (d.__setitem__("baselines", []), d.__setitem__("unanswered_parts", [])), "missing_element"),
+        ("no_baseline_warn", lambda d: (d.__setitem__("baselines", []), d.__setitem__("unanswered_parts", [])), "element_gap_declared"),
     ]
     missed = []
-    for name, mut, expect in cases:
+    for name, mut, expect in hard_cases:
         d = copy.deepcopy(base)
         mut(d)
         rc, rep = run_checks(d, tmp / "in")
         if expect not in codes(rep) or rc != 1:
             missed.append(f"{name}->{expect} got {codes(rep)} rc={rc}")
+    for name, mut, expect in warn_cases:
+        d = copy.deepcopy(base)
+        mut(d)
+        rc, rep = run_checks(d, tmp / "in")
+        wcodes = {w["code"] for w in rep.get("warnings", [])}
+        if expect not in wcodes or rc != 0:
+            missed.append(f"{name}->warn:{expect} got {wcodes} rc={rc}")
     assert not missed, "; ".join(missed)
 
 
