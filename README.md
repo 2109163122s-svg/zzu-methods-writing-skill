@@ -7,5 +7,3 @@
 3. 本题验收：按实验或运行核对数据划分、参数、环境、指标与配置/日志，交可编辑章节和事实映射；冲突项保留双方位置，不把拟议实验写成已完成。 运行 `scripts/core.py check` 的用法见入口；按任务要求另核对主结果和实际产物。
 
 `examples/` 仅供演示接口；正式输入、白板、结果和评测均由平台在运行时提供。本题题面未列 GitHub 加分项。
-
-- Verified with `python -m py_compile` across `scripts/*.py` before submission.
